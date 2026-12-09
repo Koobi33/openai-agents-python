@@ -2418,6 +2418,111 @@ class MCPServerStreamableHttp(_MCPServerWithClientSession):
         self._name = name or f"streamable_http: {self.params['url']}"
         # A failed HTTP request on MCP v1 can cancel other requests on the same session.
         self._serialize_session_requests = not MCP_V2
+        # Set when the server answers 404 for the current legacy session ID.
+        self._session_expired = False
+        self._session_operations = 0
+        self._renew_session_lock = asyncio.Lock()
+        self._connect_task: asyncio.Task[Any] | None = None
+
+    async def _mark_session_expired_on_404(self, response: Any) -> None:
+        # MCP v2 only. A POST that carried the current server-issued session ID and got 404
+        # means the server no longer knows that session, so the spec requires a new one.
+        request = response.request
+        if (
+            response.status_code == 404
+            and request.method == "POST"
+            and not self._has_caller_session_id()
+            and self.session_id is not None
+            and request.headers.get("mcp-session-id") == self.session_id
+        ):
+            self._session_expired = True
+
+    def _has_caller_session_id(self) -> bool:
+        headers = self.params.get("headers") or {}
+        return any(key.lower() == "mcp-session-id" for key in headers)
+
+    async def _renew_expired_session(self) -> None:
+        """Start a fresh session after the server expired the current one.
+
+        The request that got 404 is never replayed because the server may have acted on it.
+        """
+        if not self._session_expired:
+            return
+        if not MCP_V2 and asyncio.current_task() is not self._connect_task:
+            # shortcut: MCP v1 binds the transport task group to the task that called
+            # connect(), and closing it from another task cancels that task, so only that
+            # task renews. Move v1 connections to an owner task like v2 to lift this.
+            return
+        async with self._renew_session_lock:
+            if not self._session_expired:
+                return
+            if self._session_operations:
+                raise UserError(
+                    f"MCP server '{self._error_name}' expired the session while other "
+                    "operations are in flight. Retry after they finish."
+                )
+            await self.cleanup()
+            self.invalidate_tools_cache()
+            try:
+                await self.connect()
+            except BaseException:
+                # Keep trying on the next operation.
+                self._session_expired = True
+                raise
+
+    @asynccontextmanager
+    async def _session_operation(self) -> AsyncGenerator[None, None]:
+        await self._renew_expired_session()
+        self._session_operations += 1
+        try:
+            yield
+        except MCPError as exc:
+            # The MCP v1 transport reports a POST 404 for its session ID only as this error.
+            error = getattr(exc, "error", None)
+            if (
+                not MCP_V2
+                and getattr(error, "code", None) == 32600
+                and getattr(error, "message", None) == "Session terminated"
+                and not self._has_caller_session_id()
+            ):
+                self._session_expired = True
+            raise
+        finally:
+            self._session_operations -= 1
+
+    async def connect(self):
+        """Connect to the server."""
+        await super().connect()
+        self._connect_task = asyncio.current_task()
+
+    async def cleanup(self):
+        """Cleanup the server."""
+        self._session_expired = False
+        await super().cleanup()
+
+    async def list_tools(
+        self,
+        run_context: RunContextWrapper[Any] | None = None,
+        agent: AgentBase | None = None,
+    ) -> list[MCPTool]:
+        """List the tools available on the server."""
+        async with self._session_operation():
+            return await super().list_tools(run_context, agent)
+
+    def _with_session_expiry_hook(self, factory: Callable[..., Any]) -> Callable[..., Any]:
+        def create_client(
+            headers: dict[str, str] | None = None,
+            timeout: Any = None,
+            auth: Any = None,
+        ) -> Any:
+            client = factory(headers=headers, timeout=timeout, auth=auth)
+            if isinstance(client, MCP_HTTPX.AsyncClient):
+                client.event_hooks.setdefault("response", []).append(
+                    self._mark_session_expired_on_404
+                )
+            return client
+
+        return create_client
 
     def create_streams(
         self,
@@ -2450,7 +2555,9 @@ class MCPServerStreamableHttp(_MCPServerWithClientSession):
                 self._get_session_id = lambda: self._v2_session_id
             return _streamablehttp_client_v2(
                 **kwargs,
-                httpx_client_factory=httpx_client_factory or _create_default_streamable_http_client,
+                httpx_client_factory=self._with_session_expiry_hook(
+                    httpx_client_factory or _create_default_streamable_http_client
+                ),
                 auth=self.params.get("auth"),
                 on_session_id=on_session_id,
             )
@@ -2578,6 +2685,15 @@ class MCPServerStreamableHttp(_MCPServerWithClientSession):
         tool_name: str,
         arguments: dict[str, Any] | None,
         meta: dict[str, Any] | None = None,
+    ) -> CallToolResult:
+        async with self._session_operation():
+            return await self._call_tool_on_current_session(tool_name, arguments, meta)
+
+    async def _call_tool_on_current_session(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any] | None,
+        meta: dict[str, Any] | None,
     ) -> CallToolResult:
         if not self.session:
             raise UserError("Server not initialized. Make sure you call `connect()` first.")
