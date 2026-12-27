@@ -48,6 +48,8 @@ _SUMMARY_ONLY_INPUT_TYPES = {
     "reasoning",
 }
 
+_MEDIA_CONTENT_TYPES = {"input_image", "input_file", "input_audio"}
+
 
 def set_conversation_history_wrappers(
     *,
@@ -356,7 +358,17 @@ def _build_ordered_default_history(
 
     history_items: list[TResponseInputItem] = []
     owned_items: list[NestedHistoryOwnedItem] = []
-    pending_summary = list(flattened_history)
+    pending_summary: list[TResponseInputItem] = []
+
+    for history_item in flattened_history:
+        if not _has_media_content(history_item):
+            pending_summary.append(history_item)
+            continue
+        # A text summary cannot carry an image or file, so keep the message itself.
+        if pending_summary:
+            history_items.extend(default_handoff_history_mapper(pending_summary))
+            pending_summary = []
+        history_items.append(history_item)
 
     for plain_input, forward_verbatim, run_item in normalized_items:
         if not forward_verbatim:
@@ -381,6 +393,13 @@ def _build_ordered_default_history(
         history_items.extend(default_handoff_history_mapper(pending_summary))
 
     return history_items, owned_items
+
+
+def _has_media_content(item: TResponseInputItem) -> bool:
+    content = item.get("content")
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and part.get("type") in _MEDIA_CONTENT_TYPES for part in content
+    )
 
 
 def _build_summary_message(transcript: list[TResponseInputItem]) -> TResponseInputItem:

@@ -73,7 +73,7 @@ from agents.run_internal.items import (
 from agents.run_internal.session_persistence import (
     resolve_nested_history_owned_session_item_refs,
 )
-from agents.testing import ScriptedModel
+from agents.testing import ScriptedModel, assistant_message, function_call
 
 from .deferred_session_writes.helpers import _FailingResumeSession
 from .model_test_helpers import get_exact_output_stream_step
@@ -3529,3 +3529,37 @@ async def test_resumed_handoff_preserves_earlier_output_of_same_program() -> Non
         assert [item.get("id") for item in items if item.get("type") == "program_output"] == [
             earlier.id
         ]
+
+
+@pytest.mark.asyncio
+async def test_nested_history_keeps_user_images_across_handoffs() -> None:
+    """The next agent must receive the image itself, not its data URL as summary text."""
+    image_message: TResponseInputItem = {
+        "role": "user",
+        "content": [
+            {"type": "input_text", "text": "What is wrong with this invoice?"},
+            {"type": "input_image", "image_url": "data:image/png;base64,AAAA", "detail": "auto"},
+        ],
+    }
+    last_model = ScriptedModel([[assistant_message("done")]])
+    last = Agent(name="last", model=last_model)
+    middle_model = ScriptedModel([[function_call("transfer_to_last", {}, call_id="h2")]])
+    middle = Agent(name="middle", model=middle_model, handoffs=[last])
+    first_model = ScriptedModel([[function_call("transfer_to_middle", {}, call_id="h1")]])
+    first = Agent(name="first", model=first_model, handoffs=[middle])
+
+    await Runner.run(
+        first,
+        [{"role": "user", "content": "Hi"}, image_message, {"role": "user", "content": "Urgent"}],
+        run_config=RunConfig(nest_handoff_history=True),
+    )
+
+    for model in (middle_model, last_model):
+        assert model.last_call is not None
+        model_input = model.last_call.input
+        assert isinstance(model_input, list)
+        assert [item.get("role") for item in model_input] == ["assistant", "user", "assistant"]
+        assert model_input[1] == image_message
+        assert "Hi" in str(model_input[0]) and "Urgent" not in str(model_input[0])
+        assert "Urgent" in str(model_input[2])
+        assert "AAAA" not in str([model_input[0], model_input[2]])
