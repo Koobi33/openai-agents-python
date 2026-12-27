@@ -198,6 +198,13 @@ _GOOGLE_SECTION_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# griffe returns these sections as text when no blank line precedes the header. Matches the
+# header line and its indented body.
+_GOOGLE_RESULT_BLOCK_RE = re.compile(
+    r"^(?:returns|raises|yields|examples):.*(?:\n(?:[ \t]+.*|[ \t]*$))*",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 
 def _ensure_blank_line_before_google_sections(doc: str) -> str:
     """Insert a blank line before a Google-style parameter section header (``Args:`` or an
@@ -211,8 +218,8 @@ def _ensure_blank_line_before_google_sections(doc: str) -> str:
     another section's indented body (for example ``Note:`` or ``Example:``) needs the same
     normalization as one that follows the summary. numpy/sphinx parsing already tolerates the
     missing blank line, so this normalizes the Google case to match. Only the parameter section
-    is normalized because generate_func_documentation only consumes parameter sections (plus
-    the first text block); other griffe sections are intentionally left alone. The string is
+    is normalized because generate_func_documentation reads parameters only from it; other
+    griffe sections are intentionally left alone. The string is
     returned unchanged when no insertion is needed, which keeps well-formed docstrings
     byte-identical.
     """
@@ -272,9 +279,25 @@ def generate_func_documentation(
         docstring = Docstring("\n" + doc, lineno=1, parser=resolved_style)
         parsed = docstring.parse()
 
-    description: str | None = next(
-        (section.value for section in parsed if section.kind == DocstringSectionKind.text), None
-    )
+    # griffe splits prose into several sections: text before and after ``Args:``, and one
+    # admonition per unknown header such as ``Note:`` or ``Important:``.
+    description_parts: list[str] = []
+    for index, section in enumerate(parsed):
+        if section.kind == DocstringSectionKind.text:
+            text = section.value
+            if index > 0 and resolved_style == "google":
+                text = _GOOGLE_RESULT_BLOCK_RE.sub("", text).strip()
+            if text:
+                description_parts.append(text)
+        elif section.kind == DocstringSectionKind.admonition:
+            title = section.title or ""
+            header = f"{title}:"
+            kind = section.value.kind
+            # A Google header can carry its own title, as in ``Note: Mind the gap``.
+            if resolved_style == "google" and title.lower().replace(" ", "-") != kind:
+                header = f"{kind.replace('-', ' ').capitalize()}: {title}"
+            description_parts.append(f"{header}\n{section.value.contents}")
+    description: str | None = "\n\n".join(description_parts) or None
 
     param_descriptions: dict[str, str] = {
         # Google and NumPy style docstrings write variadic parameters with their

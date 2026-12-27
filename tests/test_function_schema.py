@@ -1607,3 +1607,88 @@ def test_annotated_description_overrides_field_default_description():
         assert quantity["minimum"] == 0
         assert quantity["default"] == 5
         assert fs.params_pydantic_model().quantity == 5
+
+
+def test_google_description_keeps_admonitions_and_text_after_args():
+    """Prose that griffe splits into other sections still reaches the model."""
+
+    def refund(order_id: str) -> str:
+        """Refund an order.
+
+        Important:
+            Only call this after the customer confirmed the amount.
+
+        Note: Partial refunds
+            Not supported.
+
+        Args:
+            order_id: The order to refund.
+
+        Returns:
+            A receipt id.
+
+        Never use this for gift cards.
+        """
+        return order_id
+
+    tool = function_tool(refund)
+
+    assert tool.description == (
+        "Refund an order.\n\n"
+        "Important:\nOnly call this after the customer confirmed the amount.\n\n"
+        "Note: Partial refunds\nNot supported.\n\n"
+        "Never use this for gift cards."
+    )
+    properties = tool.params_json_schema["properties"]
+    assert properties["order_id"]["description"] == "The order to refund."
+
+
+def test_numpy_description_keeps_notes_section():
+    def lookup(x: int) -> int:
+        """Look up a value.
+
+        Parameters
+        ----------
+        x : int
+            The key.
+
+        Notes
+        -----
+        Keys above 100 are reserved.
+        """
+        return x
+
+    schema = function_schema(lookup)
+
+    assert schema.description == "Look up a value.\n\nNotes:\nKeys above 100 are reserved."
+    assert schema.params_json_schema["properties"]["x"]["description"] == "The key."
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "Returns:\n    int: result\nRaises:\n    ValueError: bad",
+        "Returns: the result",
+        "Returns:\n\n    the result",
+    ],
+)
+def test_google_description_omits_results_without_blank_line(tail: str):
+    def func(x: str) -> str:
+        return x
+
+    func.__doc__ = f"Summary.\n\nArgs:\n    x: foo\n{tail}"
+    assert generate_func_documentation(func).description == "Summary."
+
+    func.__doc__ += "\n\nNever use this twice."
+    assert generate_func_documentation(func).description == "Summary.\n\nNever use this twice."
+
+
+def test_google_description_keeps_hyphenated_header():
+    def func() -> None:
+        """Summary.
+
+        Non-goals:
+            Bulk updates.
+        """
+
+    assert generate_func_documentation(func).description == "Summary.\n\nNon-goals:\nBulk updates."
