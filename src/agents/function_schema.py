@@ -199,9 +199,11 @@ _GOOGLE_SECTION_HEADER_RE = re.compile(
 )
 
 # griffe returns these sections as text when no blank line precedes the header. Matches the
-# header line and its indented body.
+# header line and its indented body. Fenced code is matched first, as ``fence``, so that a line
+# such as ``Returns: 5`` inside it is kept.
 _GOOGLE_RESULT_BLOCK_RE = re.compile(
-    r"^(?:returns|raises|yields|examples):.*(?:\n(?:[ \t]+.*|[ \t]*$))*",
+    r"(?P<fence>^[ \t]*(?P<ticks>```+|~~~+)(?s:.*?)^[ \t]*(?P=ticks)[ \t]*$)"
+    r"|^(?:returns|raises|yields|examples):.*(?:\n(?:[ \t]+.*|[ \t]*$))*",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -286,7 +288,7 @@ def generate_func_documentation(
         if section.kind == DocstringSectionKind.text:
             text = section.value
             if index > 0 and resolved_style == "google":
-                text = _GOOGLE_RESULT_BLOCK_RE.sub("", text).strip()
+                text = _GOOGLE_RESULT_BLOCK_RE.sub(lambda m: m["fence"] or "", text).strip()
             if text:
                 description_parts.append(text)
         elif section.kind == DocstringSectionKind.admonition:

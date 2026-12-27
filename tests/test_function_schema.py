@@ -1692,3 +1692,14 @@ def test_google_description_keeps_hyphenated_header():
         """
 
     assert generate_func_documentation(func).description == "Summary.\n\nNon-goals:\nBulk updates."
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_google_description_keeps_header_like_lines_in_fenced_code(fence: str):
+    def func(x: str) -> str:
+        return x
+
+    block = f"Output:\n\n{fence}text\nReturns: quarterly\nTotal: 5\n{fence}"
+    func.__doc__ = f"Summary.\n\nArgs:\n    x: foo\n\n{block}\nReturns:\n    str: result"
+
+    assert generate_func_documentation(func).description == f"Summary.\n\n{block}"
