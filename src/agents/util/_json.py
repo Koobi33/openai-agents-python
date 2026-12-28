@@ -50,6 +50,21 @@ def json_dumps(value: Any, *, indent: int | None = None) -> str:
     return rendered.translate(_JSON_ESCAPES)
 
 
+def escape_surrogates(value: Any) -> Any:
+    """Copy JSON data, escaping what UTF-8 can't encode, such as a file name in Latin-1."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return value.encode("utf-8", "backslashreplace").decode("utf-8")
+        return value
+    if isinstance(value, list):
+        return [escape_surrogates(item) for item in value]
+    if isinstance(value, dict):
+        return {key: escape_surrogates(item) for key, item in value.items()}
+    return value
+
+
 def validate_json(
     json_str: str,
     type_adapter: TypeAdapter[T],

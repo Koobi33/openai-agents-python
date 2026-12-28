@@ -6,9 +6,25 @@ from typing import Any
 import httpx2
 import pytest
 from openai import AsyncOpenAI
+from openai.types.responses import ResponseFunctionShellToolCall
 from pydantic import BaseModel, Field, field_validator
 
-from agents import Agent, Runner, ToolGuardrailFunctionOutput, ToolOutputGuardrailData
+from agents import (
+    Agent,
+    Runner,
+    ShellCallOutcome,
+    ShellCommandOutput,
+    ShellCommandRequest,
+    ShellResult,
+    ShellTool,
+    SQLiteSession,
+    Tool as AgentTool,
+    ToolGuardrailFunctionOutput,
+    ToolOutputFileContent,
+    ToolOutputGuardrailData,
+    ToolOutputText,
+    function_tool,
+)
 from agents.models.openai_responses import OpenAIResponsesModel
 from agents.testing import ScriptedModel, assistant_message, function_call
 from agents.tool_guardrails import tool_output_guardrail
@@ -195,3 +211,91 @@ async def test_in_process_mcp_surrogate_remains_transportable(surrogate: str) ->
     assert json.loads(output) == json.loads(json.dumps({"text": text}))
     assert surrogate not in output
     output.encode("utf-8")
+
+
+FILENAME = b"caf\xc3\xa9-\xff.pdf".decode("utf-8", "surrogateescape")
+ESCAPED_FILENAME = r"café-\udcff.pdf"
+
+
+def list_files() -> str:
+    return FILENAME
+
+
+def find_receipt() -> list[ToolOutputText | ToolOutputFileContent]:
+    return [
+        ToolOutputText(text=FILENAME),
+        ToolOutputFileContent(file_id="file_1", filename=FILENAME),
+    ]
+
+
+def run_shell(_: ShellCommandRequest) -> ShellResult:
+    outcome = ShellCallOutcome(type="exit", exit_code=0)
+    return ShellResult(
+        output=[ShellCommandOutput(stdout=FILENAME, stderr=FILENAME, outcome=outcome)]
+    )
+
+
+@pytest.mark.allow_call_model_methods
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "call", "sent"),
+    [
+        pytest.param(
+            function_tool(list_files),
+            function_call("list_files", {}, call_id="c1"),
+            ESCAPED_FILENAME,
+            id="text",
+        ),
+        pytest.param(
+            function_tool(find_receipt),
+            function_call("find_receipt", {}, call_id="c1"),
+            [
+                {"type": "input_text", "text": ESCAPED_FILENAME},
+                {"type": "input_file", "file_id": "file_1", "filename": ESCAPED_FILENAME},
+            ],
+            id="structured",
+        ),
+        pytest.param(
+            ShellTool(executor=run_shell),
+            ResponseFunctionShellToolCall(
+                type="shell_call",
+                id="s1",
+                call_id="c1",
+                status="completed",
+                action={"commands": ["ls"]},
+            ),
+            [
+                {
+                    "stdout": ESCAPED_FILENAME,
+                    "stderr": ESCAPED_FILENAME,
+                    "outcome": {"type": "exit", "exit_code": 0},
+                }
+            ],
+            id="shell",
+        ),
+    ],
+)
+async def test_undecodable_filename_in_tool_output_keeps_session_usable(
+    tool: AgentTool, call: Any, sent: Any
+) -> None:
+    """Exercise the client's UTF-8 encoding of the request, which ScriptedModel does not perform."""
+    requests: list[dict[str, Any]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(json.loads(request.content))
+        items = [call] if len(requests) == 1 else [assistant_message("done")]
+        return httpx2.Response(200, json=get_response_obj(items).model_dump(mode="json"))
+
+    session = SQLiteSession("receipts")
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        async with AsyncOpenAI(
+            api_key="offline-placeholder", http_client=http, max_retries=0
+        ) as client:
+            model = OpenAIResponsesModel(model="offline-fixture", openai_client=client)
+            agent = Agent(name="support", model=model, tools=[tool])
+            await Runner.run(agent, "Find my receipt", session=session)
+            await Runner.run(agent, "Thanks", session=session)
+
+    assert len(requests) == 3
+    for request in requests[1:]:
+        assert [item["output"] for item in request["input"] if "output" in item] == [sent]

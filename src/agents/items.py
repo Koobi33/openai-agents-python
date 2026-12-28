@@ -76,7 +76,7 @@ from .tool import (
     _is_programmatic_tool_call,
 )
 from .usage import Usage
-from .util._json import _to_dump_compatible
+from .util._json import _to_dump_compatible, escape_surrogates
 
 if TYPE_CHECKING:
     from .agent import Agent
@@ -482,12 +482,10 @@ class ToolCallOutputItem(RunItemBase[Any]):
         if isinstance(self.raw_item, dict):
             payload = dict(self.raw_item)
             payload_type = payload.get("type")
-            # Request filters can edit structured output without rewriting the run item.
-            output = payload.get("output")
-            if payload_type == "function_call_output" and isinstance(output, list):
-                payload["output"] = deepcopy(output)
-            elif payload_type == "computer_call_output" and isinstance(output, dict):
-                payload["output"] = output.copy()
+            # Request filters can edit structured output without rewriting the run item. The request
+            # and the session both encode this output as UTF-8.
+            if "output" in payload:
+                payload["output"] = escape_surrogates(payload["output"])
             if payload_type == "shell_call_output":
                 payload = dict(payload)
                 payload.pop("status", None)
