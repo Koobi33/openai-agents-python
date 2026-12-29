@@ -103,6 +103,7 @@ from agents.util._types import MaybeAwaitable
 
 from .. import _debug
 from ..exceptions import UserError, _mark_error_data_redacted
+from ..items import _escape_tool_output_surrogates
 from ..logger import log_model_and_tool_action_warning, logger
 from ..models._openai_websocket import (
     await_openai_websocket_handshake,
@@ -1088,7 +1089,7 @@ class OpenAIRealtimeWebSocketModel(RealtimeModel):
             status="completed",
             arguments=event.tool_call.arguments,
             name=event.tool_call.name,
-            output=event.output,
+            output=_escape_tool_output_surrogates(event.output),
         )
         await self._emit_event(RealtimeModelItemUpdatedEvent(item=tool_item))
 
@@ -2328,7 +2329,7 @@ class _ConversionHelper:
             type="conversation.item.create",
             item=RealtimeConversationItemFunctionCallOutput(
                 type="function_call_output",
-                output=event.output,
+                output=_escape_tool_output_surrogates(event.output),
                 call_id=event.tool_call.call_id,
             ),
         )

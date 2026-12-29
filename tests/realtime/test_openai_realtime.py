@@ -3667,6 +3667,30 @@ class TestSendEventAndConfig(TestOpenAIRealtimeWebSocketModel):
         assert payload_types[-1] == "response.create"
 
     @pytest.mark.asyncio
+    async def test_tool_output_with_unpaired_surrogate_is_sent_and_recorded(
+        self, model, mock_websocket
+    ):
+        """Half of a truncated emoji must not keep a tool output from the model or the history."""
+        model._websocket = mock_websocket
+        listener = AsyncMock()
+        model.add_listener(listener)
+
+        await model._send_tool_output(
+            RealtimeModelSendToolOutput(
+                tool_call=RealtimeModelToolCallEvent(name="t", call_id="c", arguments="{}"),
+                output="See you at 8 \ud83d",
+                start_response=True,
+            )
+        )
+        await asyncio.sleep(0)
+
+        sent = [json.loads(call.args[0]) for call in mock_websocket.send.await_args_list]
+        assert [event["type"] for event in sent] == ["conversation.item.create", "response.create"]
+        assert sent[0]["item"]["output"] == "See you at 8 \\ud83d"
+        updated = listener.on_event.await_args_list[-1].args[0]
+        assert json.loads(updated.item.model_dump_json())["output"] == "See you at 8 \\ud83d"
+
+    @pytest.mark.asyncio
     async def test_tool_output_from_websocket_listener_defers_response_create_without_blocking(
         self, model, monkeypatch
     ):
