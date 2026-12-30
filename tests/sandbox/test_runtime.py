@@ -8233,3 +8233,37 @@ async def test_provider_defaults_are_resolved_before_sandbox_capability_settings
     )
     assert agent.model_settings is original_settings
     assert agent.model_settings.extra_args is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancels", [1, 5], ids=["once", "repeated"])
+async def test_cancelled_stream_reader_does_not_interrupt_sandbox_save(cancels: int) -> None:
+    stop_gate = asyncio.Event()
+    session = _PersistingStopSession(Manifest(), stop_gate)
+    client = _FakeClient(session)
+    agent = SandboxAgent(
+        name="sandbox",
+        model=ScriptedModel(steps=[[get_final_output_message("done")]]),
+        instructions="Base instructions.",
+    )
+    result = Runner.run_streamed(agent, "hello", run_config=_sandbox_run_config(client))
+
+    async def read() -> None:
+        async for _event in result.stream_events():
+            pass
+
+    reader = asyncio.create_task(read())
+    while session.stop_calls == 0:
+        await asyncio.sleep(0)
+    # A web server keeps cancelling the response until its task has ended.
+    for _ in range(cancels):
+        reader.cancel()
+        await asyncio.sleep(0)
+    stop_gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+
+    assert result._sandbox_cleanup_task is not None
+    await asyncio.wait((result._sandbox_cleanup_task,))
+    assert cast(_MarkerSnapshot, session.state.snapshot).marker == "persisted"
+    assert client.delete_calls == 1

@@ -949,7 +949,8 @@ class RunResultStreaming(RunResultBase):
         if work is not None:
             # A cancelled waiter must not cancel deletion, even before it starts.
             await asyncio.wait((task,))
-        await task
+        # A cancelled reader must not interrupt a workspace save that has already started.
+        await asyncio.shield(task)
 
     def ensure_sandbox_cleanup_on_completion(self) -> None:
         if (
