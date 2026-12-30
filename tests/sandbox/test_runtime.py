@@ -3683,6 +3683,72 @@ async def test_runner_omits_sandbox_resume_state_when_cleanup_fails() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["approval", "streamed approval", "after_turn"])
+async def test_runner_raises_when_a_resumable_run_did_not_save_its_workspace(stop: str) -> None:
+    @function_tool(needs_approval=stop != "after_turn")
+    def send_report() -> str:
+        return "sent"
+
+    agent = SandboxAgent(
+        name="sandbox",
+        model=ScriptedModel(steps=[[get_function_tool_call("send_report", "{}")]]),
+        instructions="Base instructions.",
+        tools=[send_report],
+    )
+    run_config = _sandbox_run_config(_FakeClient(_FailingStopSession(Manifest())))
+
+    with pytest.raises(RuntimeError, match="stop failed"):
+        if stop == "approval":
+            await Runner.run(agent, "Send the report.", run_config=run_config)
+        else:
+            result = Runner.run_streamed(agent, "Send the report.", run_config=run_config)
+            if stop == "after_turn":
+                result.cancel(mode="after_turn")
+            async for _ in result.stream_events():
+                pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_runner_resumes_a_saved_workspace_when_only_delete_failed(streamed: bool) -> None:
+    class FailingDeleteClient(_FakeClient):
+        async def delete(self, session: SandboxSession) -> SandboxSession:
+            raise RuntimeError("delete failed")
+
+    @function_tool(needs_approval=True)
+    def send_report() -> str:
+        return "sent"
+
+    agent = SandboxAgent(
+        name="sandbox",
+        model=ScriptedModel(
+            steps=[
+                [get_function_tool_call("send_report", "{}")],
+                [get_final_output_message("done")],
+            ]
+        ),
+        instructions="Base instructions.",
+        tools=[send_report],
+    )
+    client = FailingDeleteClient(_FakeSession(Manifest()))
+    run_config = _sandbox_run_config(client)
+
+    paused: RunResult | RunResultStreaming
+    if streamed:
+        paused = Runner.run_streamed(agent, "Send the report.", run_config=run_config)
+        async for _ in paused.stream_events():
+            pass
+    else:
+        paused = await Runner.run(agent, "Send the report.", run_config=run_config)
+    state = await RunState.from_string(agent, paused.to_state().to_string())
+    state.approve(state.get_interruptions()[0])
+    result = await Runner.run(agent, state, run_config=run_config)
+
+    assert result.final_output == "done"
+    assert client.resume_state is not None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["model", "memory", "pre_stop", "dispose"])
 @pytest.mark.parametrize("streamed", [False, True])
 async def test_runner_releases_resources_when_cancelled_during_teardown(

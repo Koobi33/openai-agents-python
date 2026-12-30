@@ -940,6 +940,14 @@ class RunResultStreaming(RunResultBase):
                         "Failed to clean up sandbox resources after streamed run",
                         error,
                     )
+                    if self._stored_exception is None and (
+                        self.interruptions
+                        or self.checkpoint_reason
+                        or (self._cancel_mode == "after_turn" and self.final_output is None)
+                    ):
+                        # Resuming would continue without the files this run changed.
+                        self._stored_exception = error
+                        self._stored_failure_stage = None
 
             task = asyncio.create_task(
                 _cleanup_once() if work is None else work.save_and_release(_cleanup_once)

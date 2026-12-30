@@ -15,6 +15,7 @@ from .._run_state_agent_identity import (
 )
 from ..agent import Agent
 from ..exceptions import _raise_data_redacted_error
+from ..logger import log_tool_action_warning, logger
 from ..run_config import SandboxArchiveLimits, SandboxConcurrencyLimits, SandboxRunConfig
 from ..run_context import TContext
 from ..run_internal.run_cancellation import (
@@ -67,6 +68,7 @@ class _SandboxSessionResources:
         self._cleanup_lock = asyncio.Lock()
         self._cleaned = False
         self._started = False
+        self.save_failed = False
 
     @property
     def session(self) -> BaseSandboxSession:
@@ -132,6 +134,7 @@ class _SandboxSessionResources:
                 await attempt(self._session._aclose_dependencies)
 
             await attempt(lambda: _run_cleanup("persisting", persist))
+            self.save_failed = cleanup_error is not None
             await _run_cleanup("protected", release)
             if cleanup_error is not None:
                 raise cleanup_error
@@ -302,14 +305,21 @@ class SandboxRuntimeSessionManager(Generic[TContext]):
                     except BaseException as exc:  # pragma: no cover
                         if cleanup_error is None:
                             cleanup_error = exc
-                if cleanup_error is None:
+                if not any(
+                    resources.save_failed for resources in self._resources_by_agent.values()
+                ):
                     resume_state = self.serialize_resume_state()
             finally:
                 self._resources_by_agent.clear()
                 self._current_agent_id = None
                 self._release_agents()
             if cleanup_error is not None:
-                raise cleanup_error
+                if resume_state is None or not isinstance(cleanup_error, Exception):
+                    raise cleanup_error
+                # The workspace is saved, so the run can still be resumed from it.
+                log_tool_action_warning(
+                    logger, "Failed to release sandbox resources after run", cleanup_error
+                )
             return resume_state
 
     async def _create_resources(

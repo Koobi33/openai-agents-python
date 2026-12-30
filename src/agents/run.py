@@ -2949,6 +2949,11 @@ class AgentRunner:
                             log_tool_action_warning(
                                 logger, "Failed to clean up sandbox resources after run", error
                             )
+                            if completed_result is not None and (
+                                completed_result.interruptions or completed_result.checkpoint_reason
+                            ):
+                                # Resuming would continue without the files this run changed.
+                                raise
                         else:
                             if completed_result is not None:
                                 completed_result._sandbox_resume_state = sandbox_resume_state
