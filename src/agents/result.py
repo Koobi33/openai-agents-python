@@ -240,6 +240,9 @@ def _populate_state_from_result(
         state._sandbox = copy.deepcopy(sandbox_resume_state)
     else:
         state._sandbox = None
+    if interruptions and result._sandbox_cleanup_failed:
+        # An approved call must not run in a workspace without the changes made before the pause.
+        state._terminal_unrecoverable = True
 
     return state
 
@@ -478,6 +481,8 @@ class RunResultBase(abc.ABC):
     """Serialized sandbox session state captured during the run."""
     _sandbox_session: BaseSandboxSession | None = field(default=None, init=False, repr=False)
     """Live sandbox session attached to this run result when sandbox execution is enabled."""
+    _sandbox_cleanup_failed: bool = field(default=False, init=False, repr=False)
+    """Whether the runner failed to save or release the sandbox that it owned."""
     _starting_agent_for_state: Agent[Any] | None = field(default=None, init=False, repr=False)
     """Root agent graph used when converting the result back into RunState."""
     _generated_prompt_cache_key: str | None = field(default=None, init=False, repr=False)
@@ -940,6 +945,7 @@ class RunResultStreaming(RunResultBase):
                         "Failed to clean up sandbox resources after streamed run",
                         error,
                     )
+                    self._sandbox_cleanup_failed = True
 
             task = asyncio.create_task(
                 _cleanup_once() if work is None else work.save_and_release(_cleanup_once)

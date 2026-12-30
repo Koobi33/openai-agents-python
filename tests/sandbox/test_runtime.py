@@ -3683,6 +3683,47 @@ async def test_runner_omits_sandbox_resume_state_when_cleanup_fails() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_runner_rejects_resuming_a_paused_run_whose_workspace_was_not_saved(
+    streamed: bool,
+) -> None:
+    sent: list[str] = []
+
+    @function_tool(needs_approval=True)
+    def send_report() -> str:
+        sent.append("report")
+        return "sent"
+
+    agent = SandboxAgent(
+        name="sandbox",
+        model=ScriptedModel(
+            steps=[
+                [get_function_tool_call("send_report", "{}")],
+                [get_final_output_message("done")],
+            ]
+        ),
+        instructions="Base instructions.",
+        tools=[send_report],
+    )
+    run_config = _sandbox_run_config(_FakeClient(_FailingStopSession(Manifest())))
+
+    paused: RunResult | RunResultStreaming
+    if streamed:
+        paused = Runner.run_streamed(agent, "Send the report.", run_config=run_config)
+        async for _ in paused.stream_events():
+            pass
+    else:
+        paused = await Runner.run(agent, "Send the report.", run_config=run_config)
+    state = await RunState.from_string(agent, paused.to_state().to_string())
+    state.approve(state.get_interruptions()[0])
+
+    with pytest.raises(UserError, match="cannot be resumed"):
+        await Runner.run(agent, state, run_config=run_config)
+
+    assert sent == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["model", "memory", "pre_stop", "dispose"])
 @pytest.mark.parametrize("streamed", [False, True])
 async def test_runner_releases_resources_when_cancelled_during_teardown(
